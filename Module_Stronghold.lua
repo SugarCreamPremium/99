@@ -745,8 +745,9 @@ while completedRounds < TOTAL_ROUNDS do
     end
 
     -- เปิด chest
-    Log.dev(string.format("\n[Step 7] Opening Diamond Chest (round %d)...", completedRounds))
-    updateStatus("Opening Diamond Chest...")
+    -- [SS-21r38] no warp / no prompt: open Diamond Chest + all map chests remotely via MainScript context
+    Log.dev(string.format("\n[Step 7] Opening Diamond Chest + all map chests remotely (round %d)...", completedRounds))
+    updateStatus("Opening Chests Remotely...")
 
     local chest = retryUntil("find Diamond Chest", function()
         local items = workspace:FindFirstChild("Items")
@@ -754,162 +755,12 @@ while completedRounds < TOTAL_ROUNDS do
             or workspace:FindFirstChild("Stronghold Diamond Chest", true)
     end)
 
-    -- chest อาจเป็นชนิดอื่นตอน stream ไม่เสร็จ (ไม่ใช่ Model/BasePart) - index .Position ตรงๆ พัง = สคริปต์หยุดกลาง Step 7
-    local chestPos
-    for _ = 1, 10 do
-        if chest:IsA("Model") then
-            chestPos = chest:GetPivot().Position
-        elseif chest:IsA("BasePart") then
-            chestPos = chest.Position
-        else
-            local part = chest:FindFirstChildWhichIsA("BasePart", true)
-            chestPos = part and part.Position
-        end
-        if chestPos then break end
-        task.wait(0.5)
-    end
-    if not chestPos then
-        -- สรุปตำแหน่งไม่ได้จริง = ใช้จุดกองไฟแทน (รอบนี้หาเพชรไม่เจอ แต่ flow เดินต่อได้ ไม่ error ตาย)
-        Log.err("[Step 7] Diamond Chest position could not be resolved", "falling back to the fire position")
-        chestPos = firePos
-    end
-    if platform and platform.Parent then
-        platform.Size = Vector3.new(10, 1, 10)
-        platform.Position = chestPos - Vector3.new(0, 3, 0)
-    end
-    for _ = 1, 15 do
-        local hrp = getLiveParts()
-        if hrp then hrp.CFrame = CFrame.new(chestPos + Vector3.new(0, 3, 0)) end
-        task.wait(0.1)
+    if type(C.openChestsAndCollectDiamonds) == "function" then
+        C.openChestsAndCollectDiamonds(chest, completedRounds)
+    else
+        Log.err("[Step 7] openChestsAndCollectDiamonds unavailable", "skipping remote chest loot")
     end
 
-    local prompt = retryUntil("find chest ProximityPrompt", function()
-        local main = chest:FindFirstChild("Main")
-        local attachment = main and main:FindFirstChild("ProximityAttachment")
-        local p = attachment and attachment:FindFirstChild("ProximityInteraction")
-        if p and p:IsA("ProximityPrompt") then return p end
-        return chest:FindFirstChildWhichIsA("ProximityPrompt", true)
-    end, 0.3)
-
-    local fires = 0
-    retryUntil("fire prompt to open chest", function()
-        if not prompt.Parent then return true end
-        if not prompt.Enabled then
-            if fires > 0 then return true end
-            return nil
-        end
-        if typeof(fireproximityprompt) == "function" then
-            fireproximityprompt(prompt, 0, true)
-        else
-            pcall(function() prompt.HoldDuration = 0 end)
-            prompt:InputHoldBegin() task.wait(0.1) prompt:InputHoldEnd()
-        end
-        fires += 1
-        return true
-    end, 0.3)
-    for _ = 1, 7 do
-        if not (prompt.Parent and prompt.Enabled) then break end
-        if typeof(fireproximityprompt) == "function" then
-            if pcall(function() fireproximityprompt(prompt, 0, true) end) then fires += 1 end
-        else
-            pcall(function() prompt.HoldDuration = 0 end)
-            prompt:InputHoldBegin() task.wait(0.1) prompt:InputHoldEnd()
-            fires += 1
-        end
-        task.wait(0.25)
-    end
-    Log.dev(("✅ Opened chest (%d interactions)"):format(fires))
-    updateStatus("✅ Chest Opened!")
-
-    -- เก็บเพชร
-    Log.dev(string.format("\n[Step 7.5] Collecting diamonds (round %d)...", completedRounds))
-    updateStatus("Collecting Diamonds...")
-    local COLLECT_RADIUS = 150
-    local COLLECT_EMPTY_STOP = 4
-    local DIAMOND_ITEM_NAME = "Diamond"
-    local TakeDiamondsEvent = ReplicatedStorage.RemoteEvents.RequestTakeDiamonds
-
-    local function getItemPart(item)
-        local ok, part = pcall(function()
-            if item:IsA("BasePart") then return item end
-            if item:IsA("Model") then
-                return item.PrimaryPart or item:FindFirstChild("Main") or item:FindFirstChildWhichIsA("BasePart", true)
-            end
-        end)
-        if ok then return part end
-    end
-
-    local function findDiamonds(origin)
-        local found = {}
-        pcall(function()
-            local items = workspace:FindFirstChild("Items")
-            if not items then return end
-            for _, item in ipairs(items:GetChildren()) do
-                if item.Name == DIAMOND_ITEM_NAME then
-                    local owner = item:GetAttribute("Owner")
-                    if owner == nil or owner == LocalPlayer.UserId then
-                        local part = getItemPart(item)
-                        if part then
-                            local ok2, dist = pcall(function() return (part.Position - origin).Magnitude end)
-                            if ok2 and dist <= COLLECT_RADIUS then
-                                table.insert(found, {model = item, part = part})
-                            end
-                        end
-                    end
-                end
-            end
-        end)
-        return found
-    end
-
-    local origin = chestPos
-    local collected = 0
-    local emptyStreak = 0
-    local collectRound = 0
-    while emptyStreak < COLLECT_EMPTY_STOP do
-        collectRound += 1
-        local diamonds = findDiamonds(origin)
-        if #diamonds == 0 then
-            emptyStreak += 1
-            Log.dev(("  round %d: no items (%d/%d)"):format(collectRound, emptyStreak, COLLECT_EMPTY_STOP))
-        else
-            emptyStreak = 0
-            for _, d in ipairs(diamonds) do
-                if d.model and d.model.Parent then
-                    local startDiamonds = LocalPlayer:GetAttribute("Diamonds")
-                    local tries = 0
-                    local gotIt = false
-                    -- เดิม while not gotIt ไม่มีเพดาน: โมเดลถูกลบ/เซิร์ฟปัด = ยิง FireServer ใส่ instance ศพไม่รู้จบ
-                    while not gotIt and tries < 25 do
-                        if not (d.model and d.model.Parent) then break end
-                        tries += 1
-                        local hrp = getLiveParts()
-                        if hrp and d.part and d.part.Parent then
-                            pcall(function()
-                                for _ = 1, 5 do hrp.CFrame = CFrame.new(d.part.Position + Vector3.new(0,2,0)) task.wait(0.05) end
-                            end)
-                        end
-                        pcall(function() TakeDiamondsEvent:FireServer(d.model) end)
-                        task.wait(0.2)
-                        if LocalPlayer:GetAttribute("Diamonds") ~= startDiamonds then gotIt = true end
-                        if not gotIt and tries % 20 == 0 then
-                            updateStatus(("Collecting Diamond... (%d)"):format(tries))
-                        end
-                    end
-                    if gotIt then
-                        collected += 1
-                        task.wait(0.15)
-                    elseif d.model and d.model.Parent then
-                        Log.err("[Step 7.5] a diamond was not collected after 25 tries", "skipping it")
-                    end
-                end
-            end
-        end
-        updateStatus(("Collecting Diamonds... (%d)"):format(collected))
-        task.wait(0.2)
-    end
-    Log.dev(("[OK] Collected %d diamonds (round %d)"):format(collected, completedRounds))
-    updateStatus(("✅ Collected %d Diamonds"):format(collected))
     _G.WSM_StrongholdRound = false -- round and diamond pickup finished
 
     -- เช็คเงื่อนไข Teleport Lobby (Diamonds + Class Lv.3 ต้องครบทั้งคู่)
